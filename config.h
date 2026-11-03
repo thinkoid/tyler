@@ -141,6 +141,7 @@ static const struct key keys[] = {
         { MODSHIFT, XKB_KEY_less,    move_prev_screen,  0 },
         { MODSHIFT, XKB_KEY_greater, move_next_screen,  0 },
         { 0,        XKB_KEY_Print,   screenshot,        0 },
+        { MODSHIFT, XKB_KEY_S,       screenshot,        0 },  /* no Print key */
 
         { 0, XKB_KEY_XF86AudioRaiseVolume,  volume_up,       0 },
         { 0, XKB_KEY_XF86AudioLowerVolume,  volume_down,     0 },

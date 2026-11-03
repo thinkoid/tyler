@@ -30,9 +30,9 @@ compositor. There is no layer-shell and there are no helper clients:
 - **The launcher** (Mod+p) is an integrated dmenu: the compositor owns the
   keyboard, so there are no grabs and no focus games — a flag reroutes key
   events into the filter loop and the drawing rides the bar path.
-- **Screenshots** (PrtSc) render the scene into a buffer and write a PNG with
-  a hand-rolled writer — no screencopy protocol, no external grabber, zero
-  added dependencies.
+- **Screenshots** (PrtSc, or Mod+Shift+s on a keyboard without one) render the
+  scene into a buffer and write a PNG with a hand-rolled writer — no screencopy
+  protocol, no external grabber, zero added dependencies.
 
 The rest of the roster: master/stack tiling with per-screen tags, a global
 MRU focus stack with motion-driven sloppy focus, mouse move/resize (Alt+drag)
