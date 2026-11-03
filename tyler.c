@@ -1080,10 +1080,15 @@ static void draw_menu(pixman_image_t *img, struct screen *s)
 
         fill_rect(img, 0, 0, w, s->bh, colors[COLOR_NORMAL_BG]);
 
-        /* the input field, caret at the end of the text */
-        x = draw_text(img, menu_input, pad, colors[COLOR_SELECT_FG],
+        /*
+         * The input field, caret at the end of the text. It sits on the
+         * normal background, so it takes the normal foreground, as dmenu
+         * does: the select foreground is paired with the select
+         * background and a theme may make it the normal background.
+         */
+        x = draw_text(img, menu_input, pad, colors[COLOR_NORMAL_FG],
                       inw - pad, s->bh, 0);
-        fill_rect(img, x + 1, 2, 1, s->bh - 4, colors[COLOR_SELECT_FG]);
+        fill_rect(img, x + 1, 2, 1, s->bh - 4, colors[COLOR_NORMAL_FG]);
 
         /* page so the selection stays visible */
         if (menu_sel < menu_first)
