@@ -236,9 +236,10 @@ static struct wlr_scene_tree *layer_drag;   /* DnD icon, rides the cursor */
 static struct fcft_font *font;
 static char status[256];
 static struct wl_event_source *status_source;
+static int status_fd;           /* the pipe's read end, while the source lives */
 static pid_t status_pid;
 
-static struct wl_event_source *signal_sources[3];
+static struct wl_event_source *signal_sources[4];
 
 /*
  * The keyboard backlight (config.h): an LED under /sys/class/leds, lit
@@ -348,6 +349,12 @@ static struct client *grab_client;
 static void grab_cancel(struct client *);
 
 #include "config.h"
+
+/*
+ * The colors everything draws in: config.h's, overridden by
+ * ~/.config/tyler/colors at startup and on SIGUSR1.
+ */
+static float palette[sizeof colors / sizeof *colors][4];
 
 static void die(const char *s)
 {
@@ -469,6 +476,13 @@ static int client_is_fixed(struct client *c)
                 s->min_height == s->max_height;
 }
 
+/* the focus glow: the focused border's color at glow_alpha strength */
+static void glow_color(float color[4])
+{
+        memcpy(color, palette[COLOR_SELECT_BORDER], 4 * sizeof *color);
+        color[3] *= glow_alpha;
+}
+
 static void show_focus(struct client *c, int focused)
 {
         /* an unmapping client's rect is already gone (focus sees it
@@ -478,7 +492,7 @@ static void show_focus(struct client *c, int focused)
 
         wlr_scene_rect_set_color(
                 c->border,
-                colors[focused ? COLOR_SELECT_BORDER : COLOR_NORMAL_BORDER]);
+                palette[focused ? COLOR_SELECT_BORDER : COLOR_NORMAL_BORDER]);
 
         if (c->glow)
                 wlr_scene_node_set_enabled(&c->glow->node, focused);
@@ -860,7 +874,7 @@ static void drawbar(struct screen *s)
                 return;
         }
 
-        fill_rect(img, 0, 0, w, s->bh, colors[COLOR_NORMAL_BG]);
+        fill_rect(img, 0, 0, w, s->bh, palette[COLOR_NORMAL_BG]);
 
         wl_list_for_each(c, &clients, link) {
                 if (c->screen != s)
@@ -883,8 +897,8 @@ static void drawbar(struct screen *s)
 
                 sel = s->tags & 1U << i;
 
-                fg = sel ? colors[COLOR_SELECT_FG] : colors[COLOR_NORMAL_FG];
-                bg = sel ? colors[COLOR_SELECT_BG] : colors[COLOR_NORMAL_BG];
+                fg = sel ? palette[COLOR_SELECT_FG] : palette[COLOR_NORMAL_FG];
+                bg = sel ? palette[COLOR_SELECT_BG] : palette[COLOR_NORMAL_BG];
 
                 if (urg & 1U << i) {
                         const float *tmp = fg;
@@ -920,7 +934,7 @@ static void drawbar(struct screen *s)
                 if (sx < x)
                         sx = x;
 
-                draw_text(img, status, sx, colors[COLOR_NORMAL_FG], w,
+                draw_text(img, status, sx, palette[COLOR_NORMAL_FG], w,
                           s->bh, 1);
 
                 w = sx - s->bh / 4;
@@ -936,11 +950,11 @@ static void drawbar(struct screen *s)
          */
         c = focustop(s);
 
-        fill_rect(img, x, 0, w - x, s->bh, colors[COLOR_NORMAL_BG]);
+        fill_rect(img, x, 0, w - x, s->bh, palette[COLOR_NORMAL_BG]);
 
         if (c && c->toplevel->title)
                 draw_text(img, c->toplevel->title, x + s->bh / 4,
-                          colors[COLOR_NORMAL_FG], w, s->bh, 0);
+                          palette[COLOR_NORMAL_FG], w, s->bh, 0);
 
         bar_commit(s, buf, img);
 }
@@ -1078,7 +1092,7 @@ static void draw_menu(pixman_image_t *img, struct screen *s)
         size_t i;
         int x;
 
-        fill_rect(img, 0, 0, w, s->bh, colors[COLOR_NORMAL_BG]);
+        fill_rect(img, 0, 0, w, s->bh, palette[COLOR_NORMAL_BG]);
 
         /*
          * The input field, caret at the end of the text. It sits on the
@@ -1086,9 +1100,9 @@ static void draw_menu(pixman_image_t *img, struct screen *s)
          * does: the select foreground is paired with the select
          * background and a theme may make it the normal background.
          */
-        x = draw_text(img, menu_input, pad, colors[COLOR_NORMAL_FG],
+        x = draw_text(img, menu_input, pad, palette[COLOR_NORMAL_FG],
                       inw - pad, s->bh, 0);
-        fill_rect(img, x + 1, 2, 1, s->bh - 4, colors[COLOR_NORMAL_FG]);
+        fill_rect(img, x + 1, 2, 1, s->bh - 4, palette[COLOR_NORMAL_FG]);
 
         /* page so the selection stays visible */
         if (menu_sel < menu_first)
@@ -1111,9 +1125,9 @@ static void draw_menu(pixman_image_t *img, struct screen *s)
                 int sel = i == menu_sel;
 
                 fill_rect(img, x, 0, tw < w - x ? tw : w - x, s->bh,
-                          colors[sel ? COLOR_SELECT_BG : COLOR_NORMAL_BG]);
+                          palette[sel ? COLOR_SELECT_BG : COLOR_NORMAL_BG]);
                 draw_text(img, menu_matches[i], x + pad,
-                          colors[sel ? COLOR_SELECT_FG : COLOR_NORMAL_FG],
+                          palette[sel ? COLOR_SELECT_FG : COLOR_NORMAL_FG],
                           x + tw < w ? x + tw - pad : w, s->bh, 0);
 
                 x += tw;
@@ -2228,16 +2242,14 @@ static void map_handler(struct wl_listener *listener, void *arg)
 
         /* beneath the surface: the rounded corners show the backdrop */
         c->border = wlr_scene_rect_create(c->scene, 0, 0,
-                                          colors[COLOR_NORMAL_BORDER]);
+                                          palette[COLOR_NORMAL_BORDER]);
         wlr_scene_node_lower_to_bottom(&c->border->node);
 
         /* beneath the border, lit only while focused */
         if (0 < glow_size) {
                 float color[4];
 
-                memcpy(color, colors[COLOR_SELECT_BORDER], sizeof color);
-                color[3] *= glow_alpha;
-
+                glow_color(color);
                 c->glow = wlr_scene_shadow_create(c->scene, 0, 0, 0,
                                                   glow_size, color);
                 wlr_scene_node_lower_to_bottom(&c->glow->node);
@@ -4040,6 +4052,127 @@ static void request_primary_selection_handler(struct wl_listener *unused,
 }
 
 /**********************************************************************/
+/* Colors                                                             */
+
+/*
+ * ~/.config/tyler/colors names config.h's colors, one per line:
+ * "normal_bg #222222", alpha #rrggbbaa optional. The compositor reads
+ * it at startup and again on SIGUSR1.
+ */
+static const char *const color_names[] = {
+        [COLOR_NORMAL_BORDER] = "normal_border",
+        [COLOR_NORMAL_BG]     = "normal_bg",
+        [COLOR_NORMAL_FG]     = "normal_fg",
+        [COLOR_SELECT_BORDER] = "select_border",
+        [COLOR_SELECT_BG]     = "select_bg",
+        [COLOR_SELECT_FG]     = "select_fg",
+};
+
+/* #rrggbb or #rrggbbaa and nothing after it; 0 if neither */
+static int parse_hex(const char *s, float out[4])
+{
+        size_t n;
+        unsigned long v;
+
+        if ('#' != s[0])
+                return 0;
+
+        n = strspn(s + 1, "0123456789abcdefABCDEF");
+        if ((6 != n && 8 != n) || s[1 + n])
+                return 0;
+
+        v = strtoul(s + 1, 0, 16);
+        if (6 == n)
+                v = v << 8 | 0xff;
+
+        out[0] = (float)(v >> 24 & 0xff) / 255.0f;
+        out[1] = (float)(v >> 16 & 0xff) / 255.0f;
+        out[2] = (float)(v >> 8 & 0xff) / 255.0f;
+        out[3] = (float)(v & 0xff) / 255.0f;
+
+        return 1;
+}
+
+/*
+ * Every load starts from config.h, so a name the file leaves out keeps
+ * its compiled color, and no file at all is the compiled palette. A bad
+ * line is logged and skipped, never fatal.
+ */
+static void palette_load(void)
+{
+        const char *home = getenv("HOME");
+        char path[320], *line = 0;
+        size_t cap = 0;
+        int lineno = 0;
+        FILE *f;
+
+        memcpy(palette, colors, sizeof palette);
+
+        snprintf(path, sizeof path, "%s/.config/tyler/colors",
+                 home ? home : ".");
+
+        f = fopen(path, "r");
+        if (0 == f)
+                return;
+
+        while (0 < getline(&line, &cap, f)) {
+                char name[32], value[32], extra;
+                float rgba[4];
+                size_t i;
+                int n;
+
+                ++lineno;
+
+                n = sscanf(line, "%31s %31s %c", name, value, &extra);
+                if (n <= 0 || '#' == name[0])
+                        continue;
+
+                for (i = 0; i < sizeof color_names / sizeof *color_names; ++i)
+                        if (0 == strcmp(name, color_names[i]))
+                                break;
+
+                if (sizeof color_names / sizeof *color_names == i) {
+                        wlr_log(WLR_ERROR, "colors: %s:%d: unknown color %s",
+                                path, lineno, name);
+                        continue;
+                }
+
+                if (2 != n || !parse_hex(value, rgba)) {
+                        wlr_log(WLR_ERROR,
+                                "colors: %s:%d: %s wants #rrggbb or #rrggbbaa",
+                                path, lineno, name);
+                        continue;
+                }
+
+                memcpy(palette[i], rgba, sizeof rgba);
+        }
+
+        free(line);
+        fclose(f);
+}
+
+/* repaint what the old palette drew: borders, glows, bars, launcher */
+static void palette_repaint(void)
+{
+        struct wlr_surface *focused = seat->keyboard_state.focused_surface;
+        struct client *c;
+
+        wl_list_for_each(c, &clients, link) {
+                show_focus(c, c->toplevel->base->surface == focused);
+
+                if (c->glow) {
+                        float color[4];
+
+                        glow_color(color);
+                        wlr_scene_shadow_set_color(c->glow, color);
+                }
+        }
+
+        /* an open launcher draws in its screen's bar strip */
+        drawbars();
+}
+
+/**********************************************************************/
 
 static int terminate_handler(int signo, void *unused)
 {
@@ -4175,9 +4308,48 @@ static void status_spawn(void)
 
         close(fds[1]);
 
+        status_fd = fds[0];
         status_source = wl_event_loop_add_fd(event_loop, fds[0],
                                              WL_EVENT_READABLE,
                                              status_handler, 0);
+}
+
+/*
+ * A new feeder reads its own colors at startup. The old pipe comes off
+ * the loop before the new one goes on: its hangup would reach
+ * status_handler, which takes down whatever source is current. The bar
+ * keeps the last line until the new feeder prints its first.
+ */
+static void status_restart(void)
+{
+        if (0 < status_pid)
+                kill(-status_pid, SIGTERM);
+        status_pid = 0;
+
+        if (status_source) {
+                wl_event_source_remove(status_source);
+                close(status_fd);
+                status_source = 0;
+        }
+
+        status_spawn();
+}
+
+/*
+ * SIGUSR1 rereads the colors file, repaints and restarts the feeder.
+ * Not SIGHUP: a hangup of the login VT keeps its meaning.
+ */
+static int reload_handler(int signo, void *unused)
+{
+        (void)unused;
+
+        wlr_log(WLR_INFO, "caught signal %d, reloading the colors", signo);
+
+        palette_load();
+        palette_repaint();
+        status_restart();
+
+        return 0;
 }
 
 static void init(void)
@@ -4194,6 +4366,8 @@ static void init(void)
                 event_loop, SIGTERM, terminate_handler, 0);
         signal_sources[2] = wl_event_loop_add_signal(
                 event_loop, SIGCHLD, reap_handler, 0);
+        signal_sources[3] = wl_event_loop_add_signal(
+                event_loop, SIGUSR1, reload_handler, 0);
 
         backend = wlr_backend_autocreate(event_loop, &session);
         if (0 == backend)
@@ -4263,6 +4437,9 @@ static void init(void)
         font = fcft_from_name(1, &fontname, 0);
         if (0 == font)
                 die("fcft_from_name failed");
+
+        /* before the first bar and the first border are drawn */
+        palette_load();
 
         status_spawn();
 
@@ -4410,7 +4587,8 @@ static void fini(void)
         if (status_source)
                 wl_event_source_remove(status_source);
 
-        for (size_t i = 0; i < 3; ++i)
+        for (size_t i = 0; i < sizeof signal_sources / sizeof *signal_sources;
+             ++i)
                 wl_event_source_remove(signal_sources[i]);
 
         /*

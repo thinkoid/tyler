@@ -89,6 +89,22 @@ that prints a line per update. Its accent colors are Solarized unless
 `~/.config/tyler/status-colors` reassigns them (`C_VOL="^#7fbbb3ff"`, and
 likewise `C_NET`, `C_CPU`, `C_TMP`, `C_BAT`, `C_CHG`, `C_RED`).
 
+The six bar and border colors are `config.h`'s unless
+`~/.config/tyler/colors` names them, one per line, `#rrggbb` or
+`#rrggbbaa`; a name the file leaves out keeps its compiled color:
+
+    # comment
+    normal_border #666666
+    normal_bg     #222222
+    normal_fg     #c2c2b0
+    select_border #78824b
+    select_bg     #383838
+    select_fg     #c2c2b0ff
+
+Tyler rereads the file on SIGUSR1 (`kill -USR1 <pid of the compositor>`),
+with no restart, and repaints. It also restarts the status feeder, so
+`status-colors` takes effect at the same time.
+
 Three toggles control window placement:
 
 | Binding | Action |
@@ -148,6 +164,13 @@ compositor must still quit clean with the lock alive. Two harness traps
 are written up in `tools/lockptr.c`: the seat's capabilities arrive
 after the registry roundtrip, and a buffer smaller than the tile never
 gets an enter.
+
+`tests/colors-oracle.sh` gates the colors file: with `HOME` in a scratch
+directory and a `colors` file in place before the start, the dumped bar
+must show the file's background, not the compiled one. A rewrite of the
+file alone must change nothing; SIGUSR1 must then produce a new dump in
+the new background and replace the status feeder, a stub on `PATH` that
+logs each start. The compositor must then quit clean.
 
 `tests/fullscreen-oracle.sh` runs real xdg-shell clients on two isolated
 headless outputs. It checks keyboard and pointer focus, fullscreen entry,

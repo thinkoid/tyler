@@ -160,6 +160,12 @@ test('pointer-lock', files('tests/lock-oracle.sh'),
      args : [tyler_exe, lockptr_exe, vptr_exe],
      timeout : 60)
 
+# The colors file is read at startup and again on SIGUSR1, which also
+# restarts the status feeder; the bar dump must show both reads.
+test('colors', files('tests/colors-oracle.sh'),
+     args : [tyler_exe],
+     timeout : 60)
+
 # A real client checks fullscreen focus against keyboard and pointer events.
 fullscreen_client = executable('fullscreen-client',
         ['tests/fullscreen-client.c', vk_client_h, vk_glue_c,
