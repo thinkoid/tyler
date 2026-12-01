@@ -175,12 +175,26 @@ while :; do
         esac
     fi
 
-    # iw, not iwgetid: wireless_tools is not installed fleet-wide, iw is.
-    ssid=$(iw dev wlan0 info 2>/dev/null |
-               awk '$1 == "ssid" { $1 = ""; sub(/^ /, ""); print; exit }')
-    if [ -n "$ssid" ]; then
-        q=$(awk '$1 ~ /^wlan0/ { gsub(/\./, "", $3); printf "%d", $3 * 100 / 70 }' /proc/net/wireless)
-        net="${C_NET}${I_NET}${NRM}  ${ssid}${q:+ ${q}%}"
+    # iw over nl80211 for both SSID and signal: wireless_tools is not
+    # installed fleet-wide, and /proc/net/wireless triggers the kernel's
+    # wireless-extensions deprecation warning on Wi-Fi 7 drivers.
+    # Map dBm onto the same -110..-40 range the kernel's WEXT compat
+    # layer uses for link quality (0..70).
+    net_info=$(iw dev wlan0 link 2>/dev/null | awk '
+        $1 == "SSID:" { sub(/^[[:space:]]*SSID: /, ""); ssid = $0 }
+        $1 == "signal:" {
+            q = int(($2 + 110) * 100 / 70)
+            if (q < 0)   q = 0
+            if (q > 100) q = 100
+            has_q = 1
+        }
+        END {
+            if (ssid != "")
+                printf "%s%s", ssid, (has_q ? " " q "%" : "")
+        }
+    ')
+    if [ -n "$net_info" ]; then
+        net="${C_NET}${I_NET}${NRM}  ${net_info}"
     else
         net="${C_NET}${I_NET}${NRM}  --"
     fi
