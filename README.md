@@ -36,7 +36,8 @@ compositor. There is no layer-shell and there are no helper clients:
 
 The rest of the roster: master/stack tiling with per-screen tags, a global
 MRU focus stack with motion-driven sloppy focus, mouse move/resize (Alt+drag)
-that tears tiles out into floats, fullscreen, urgency from both
+that tears tiles out into floats, window swallowing by process ancestry,
+fullscreen, urgency from both
 xdg-activation and the xdg system bell, clipboard and primary selection,
 server-side decorations, VT switching, keyboard repeat and libinput knobs
 (tap, natural scroll, adaptive accel) applied per-device the moment hardware
@@ -134,6 +135,14 @@ closes. Other monitors and tag views remain accessible. Closing the top
 fullscreen window restores focus to the fullscreen window below it, or to
 an ordinary window if none remains.
 
+A mapped window whose process descends from a terminal listed in
+`swallow_terminals` (`foot` by default) automatically replaces that terminal
+in place — same tile slot, tags, screen, and floating or fullscreen state —
+until the child closes, when the terminal returns wherever the child moved.
+`swallow_exempt` lists `app_id`s that never swallow (`foot` inside `foot`
+opens side by side); transient dialogs never swallow, and fixed-size floating
+windows swallow only when `swallow_floating` is non-zero.
+
 Testing
 -------
 
@@ -181,6 +190,12 @@ Wayland socket.
 The same oracle with `--monocle` checks all three placement toggles,
 client geometry, visible stacking, floating windows, fullscreen restoration,
 and independent layouts on two monitors. Meson runs it as `monocle`.
+
+`tests/swallow-oracle.sh` runs real forked Wayland client processes on two
+headless outputs to verify multi-hop ancestry matching, tile slot preservation,
+exempt `app_id`s (`foot` inside `foot`), blocking grandparent terminal steals,
+fixed-size floating children, tag and screen moves across unswallow,
+fullscreen interactions, hidden terminal exit, and clean two-output teardown.
 
 New oracles belong here. Perturb the subject and watch the gate go red
 before trusting it.

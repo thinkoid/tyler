@@ -104,6 +104,17 @@ static const int kbd_backlight_step    = 10;    /* percent per key */
 
 static const char *const termcmd[] = { "foot", 0 };
 
+/*
+ * Window swallowing: a mapped window whose process descends from a
+ * terminal listed here replaces that terminal until the child closes.
+ * Exempt app_ids never swallow (foot inside foot opens side by side).
+ * Floating (fixed-size) children swallow only when swallow_floating is
+ * non-zero; transient dialogs never do.
+ */
+static const char *const swallow_terminals[] = { "foot", 0 };
+static const char *const swallow_exempt[]    = { "foot", 0 };
+static const int swallow_floating            = 0;
+
 /* the XF86 media rows: pactl and light, the tools this fleet has */
 static const char *const volupcmd[] = {
         "pactl", "set-sink-volume", "@DEFAULT_SINK@", "+5%", 0

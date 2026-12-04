@@ -179,3 +179,12 @@ test('fullscreen-modality', files('tests/fullscreen-oracle.sh'),
 # Exercise per-window tiling/fullscreen and the per-monitor monocle toggle.
 test('monocle', files('tests/fullscreen-oracle.sh'),
      args : [tyler_exe, fullscreen_client, '--monocle'], timeout : 60)
+
+# Real forked Wayland clients verify process-ancestry window swallowing.
+swallow_client = executable('swallow-client',
+        ['tests/swallow-client.c', vk_client_h, vk_glue_c] + xdg_srcs,
+        dependencies : [wayland_client, xkbcommon],
+        install : false)
+
+test('swallow', files('tests/swallow-oracle.sh'),
+     args : [tyler_exe, swallow_client], timeout : 60)

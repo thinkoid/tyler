@@ -101,6 +101,10 @@ struct client {
 
         struct screen *screen;          /* NULL is legal: orphan */
 
+        pid_t pid;
+        struct client *swallowing;      /* hidden terminal replaced by this */
+        struct client *swallowed_by;    /* child currently hiding this */
+
         /*
          * Identity, not geometry: tags and urgency persist across the
          * fullscreen snapshot flip — a tag change made while
@@ -369,7 +373,8 @@ static struct state *state_of(struct client *c)
 
 static int visible_on(struct client *c, struct screen *s)
 {
-        return s && c->screen == s && (c->tags & s->tags);
+        return s && 0 == c->swallowed_by && c->screen == s &&
+                (c->tags & s->tags);
 }
 
 static int tiled_on(struct client *c, struct screen *s)
@@ -1537,9 +1542,13 @@ static void output_destroy_handler(struct wl_listener *listener, void *arg)
                 survivor = wl_container_of(screens.next, survivor, link);
 
         /* clients keep their tags; with no survivor they orphan */
-        wl_list_for_each(c, &clients, link)
-                if (c->screen == s)
-                        c->screen = survivor;
+        wl_list_for_each(c, &clients, link) {
+                struct client *sw;
+
+                for (sw = c; sw; sw = sw->swallowing)
+                        if (sw->screen == s)
+                                sw->screen = survivor;
+        }
 
         if (current_screen == s)
                 current_screen = survivor;
@@ -1701,11 +1710,15 @@ static void new_output_handler(struct wl_listener *unused, void *arg)
          * and give focus back explicitly: nothing else will.
          */
         adopted = 0;
-        wl_list_for_each(c, &clients, link)
-                if (0 == c->screen) {
-                        c->screen = s;
-                        adopted = 1;
-                }
+        wl_list_for_each(c, &clients, link) {
+                struct client *sw;
+
+                for (sw = c; sw; sw = sw->swallowing)
+                        if (0 == sw->screen) {
+                                sw->screen = s;
+                                adopted = 1;
+                        }
+        }
 
         layout_arrange();
 
@@ -2123,7 +2136,7 @@ static void request_fullscreen_handler(struct wl_listener *listener,
         (void)arg;
 
         /* an unmapped client's wish is honored at map */
-        if (c->scene)
+        if (c->scene && 0 == c->swallowed_by)
                 set_fullscreen(c, c->toplevel->requested.fullscreen);
 }
 
@@ -2134,7 +2147,7 @@ static void set_parent_handler(struct wl_listener *listener, void *arg)
 
         (void)arg;
 
-        if (c->scene) {
+        if (c->scene && 0 == c->swallowed_by) {
                 arrange(c->screen);
                 focus(current_client());
         }
@@ -2146,7 +2159,7 @@ static void set_title_handler(struct wl_listener *listener, void *arg)
 
         (void)arg;
 
-        if (c->screen)
+        if (c->screen && 0 == c->swallowed_by)
                 drawbar(c->screen);
 }
 
@@ -2224,11 +2237,120 @@ static void commit_handler(struct wl_listener *listener, void *arg)
         round_corners(c);
 }
 
+static int app_id_in(const char *app_id, const char *const *list)
+{
+        size_t i;
+
+        if (0 == app_id)
+                return 0;
+
+        for (i = 0; list[i]; ++i)
+                if (0 == strcmp(app_id, list[i]))
+                        return 1;
+
+        return 0;
+}
+
+/*
+ * Parent PID from /proc/<pid>/stat. The comm field is wrapped in
+ * parentheses and may itself contain spaces or ')', so parse past the
+ * last ')': "<state> <ppid> ...".
+ */
+static pid_t parent_pid(pid_t pid)
+{
+        char path[64], buf[512], *p;
+        ssize_t n;
+        int fd, ppid = 0;
+
+        if (pid <= 1)
+                return 0;
+
+        snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+                return 0;
+
+        n = read(fd, buf, sizeof buf - 1);
+        close(fd);
+        if (n <= 0)
+                return 0;
+
+        buf[n] = 0;
+        p = strrchr(buf, ')');
+        if (0 == p)
+                return 0;
+
+        if (1 != sscanf(p + 1, " %*c %d", &ppid))
+                return 0;
+
+        return (pid_t)ppid;
+}
+
+/*
+ * Walk the child's process ancestors to the nearest mapped, eligible
+ * terminal. Stopping at an already-swallowed terminal keeps a second
+ * child from skipping past its busy parent and stealing a grandparent
+ * terminal.
+ */
+static struct client *swallow_target(struct client *child)
+{
+        pid_t pid;
+        int depth;
+
+        if (child->pid <= 1)
+                return 0;
+
+        if (app_id_in(child->toplevel->app_id, swallow_exempt))
+                return 0;
+
+        for (pid = parent_pid(child->pid), depth = 0;
+             1 < pid && depth < 64; ++depth) {
+                struct client *c;
+                pid_t next;
+
+                wl_list_for_each(c, &clients, link) {
+                        struct client *s;
+
+                        if (c != child && c->pid == pid &&
+                            app_id_in(c->toplevel->app_id, swallow_terminals))
+                                return c;
+
+                        for (s = c->swallowing; s; s = s->swallowing)
+                                if (s->pid == pid &&
+                                    app_id_in(s->toplevel->app_id,
+                                              swallow_terminals))
+                                        return 0;
+                }
+
+                next = parent_pid(pid);
+                if (next == pid)
+                        break;
+                pid = next;
+        }
+
+        return 0;
+}
+
+static struct wlr_box clamp_box(struct wlr_box r, const struct wlr_box *to)
+{
+        if (r.x + r.width > to->x + to->width)
+                r.x = to->x + to->width - r.width;
+        if (r.y + r.height > to->y + to->height)
+                r.y = to->y + to->height - r.height;
+        if (r.x < to->x)
+                r.x = to->x;
+        if (r.y < to->y)
+                r.y = to->y;
+
+        return r;
+}
+
 static void map_handler(struct wl_listener *listener, void *arg)
 {
         struct client *c = wl_container_of(listener, c, map);
         struct state *state = state_of(c);
-        struct client *p = 0;
+        struct client *p = 0, *term = 0;
+        int inherit_fs = 0;
 
         (void)arg;
 
@@ -2256,10 +2378,6 @@ static void map_handler(struct wl_listener *listener, void *arg)
                 wlr_scene_node_set_enabled(&c->glow->node, 0);
         }
 
-        wl_list_insert(&clients, &c->link);
-        /* focus() promotes it only if fullscreen does not cover it. */
-        wl_list_insert(fstack.prev, &c->focus_link);
-
         /*
          * The tiled states, always: a terminal told it is tiled fills
          * the box exactly and pads the cell remainder, instead of
@@ -2270,56 +2388,145 @@ static void map_handler(struct wl_listener *listener, void *arg)
                                    WLR_EDGE_TOP | WLR_EDGE_BOTTOM |
                                            WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 
-        c->screen = current_screen;     /* no outputs: a legal orphan */
-
-        if (c->toplevel->parent) {
-                p = c->toplevel->parent->base->data;
-
-                /* transient: the parent's screen and tags, floated */
-                if (p)
-                        c->screen = p->screen;
-
-                c->tags = p ? p->tags : 1;
-                state->floating = 1;
-        } else {
-                c->tags = c->screen ? c->screen->tags : 1;
+        if (0 == c->toplevel->parent) {
                 state->floating = client_is_fixed(c);
+                if (!state->floating || swallow_floating)
+                        term = swallow_target(c);
         }
 
-        if (state->floating)
-                wlr_scene_node_reparent(&c->scene->node, layer_float);
+        if (term) {
+                grab_cancel(term);
 
-        /*
-         * Floating clients keep their own size, centered — a transient
-         * over its parent, the rest over the working area.
-         */
-        if (state->floating && c->screen) {
-                struct wlr_box g = c->toplevel->base->geometry;
-                struct wlr_box a = p ? state_of(p)->r : c->screen->warea;
-                struct wlr_box r = {
-                        .width = g.width + 2 * border_width,
-                        .height = g.height + 2 * border_width
-                };
+                c->swallowing = term;
+                term->swallowed_by = c;
 
-                r.x = a.x + (a.width - r.width) / 2;
-                r.y = a.y + (a.height - r.height) / 2;
+                wl_list_insert(&term->link, &c->link);
+                wl_list_remove(&term->link);
+                wl_list_insert(&term->focus_link, &c->focus_link);
+                wl_list_remove(&term->focus_link);
 
-                resize(c, r);
+                wlr_scene_node_set_enabled(&term->scene->node, 0);
+
+                c->screen = term->screen;
+                c->tags = term->tags;
+
+                if (state_of(term)->fullscreen) {
+                        struct state *tnorm =
+                                &term->state[term->current_state ^ 1];
+
+                        state->floating = tnorm->floating;
+                        if (state->floating)
+                                state->r = tnorm->r;
+                        inherit_fs = 1;
+                } else if (state_of(term)->floating) {
+                        state->floating = 1;
+                        wlr_scene_node_reparent(&c->scene->node, layer_float);
+                        resize(c, state_of(term)->r);
+                } else {
+                        state->floating = 0;
+                }
+        } else {
+                wl_list_insert(&clients, &c->link);
+                /* focus() promotes it only if fullscreen does not cover it. */
+                wl_list_insert(fstack.prev, &c->focus_link);
+
+                c->screen = current_screen;     /* no outputs: a legal orphan */
+
+                if (c->toplevel->parent) {
+                        p = c->toplevel->parent->base->data;
+
+                        /* transient: the parent's screen and tags, floated */
+                        if (p)
+                                c->screen = p->screen;
+
+                        c->tags = p ? p->tags : 1;
+                        state->floating = 1;
+                } else {
+                        c->tags = c->screen ? c->screen->tags : 1;
+                }
+
+                if (state->floating)
+                        wlr_scene_node_reparent(&c->scene->node, layer_float);
+
+                /*
+                 * Floating clients keep their own size, centered — a transient
+                 * over its parent, the rest over the working area.
+                 */
+                if (state->floating && c->screen) {
+                        struct wlr_box g = c->toplevel->base->geometry;
+                        struct wlr_box a = p ? state_of(p)->r
+                                             : c->screen->warea;
+                        struct wlr_box r = {
+                                .width = g.width + 2 * border_width,
+                                .height = g.height + 2 * border_width
+                        };
+
+                        r.x = a.x + (a.width - r.width) / 2;
+                        r.y = a.y + (a.height - r.height) / 2;
+
+                        resize(c, r);
+                }
         }
 
         arrange(c->screen);
-        focus(c);
 
-        if (c->toplevel->requested.fullscreen)
+        if (inherit_fs || c->toplevel->requested.fullscreen)
                 set_fullscreen(c, 1);
+
+        if (0 == term || visible_on(c, current_screen))
+                focus(c);
+        else if (seat->keyboard_state.focused_surface ==
+                 term->toplevel->base->surface)
+                focus(current_client());
+        else
+                refresh_pointer();
 }
 
 static void unmap_handler(struct wl_listener *listener, void *arg)
 {
         struct client *c = wl_container_of(listener, c, unmap);
+        struct client *term = c->swallowing;
         struct screen *s = c->screen;
 
         (void)arg;
+
+        /*
+         * A swallowed client dying while hidden (e.g. "cmd & exit") is
+         * already detached from clients and fstack. Unlink it from its
+         * swallower (splicing any deeper chain) and drop its scene.
+         */
+        if (c->swallowed_by) {
+                struct client *by = c->swallowed_by;
+
+                by->swallowing = term;
+                if (term)
+                        term->swallowed_by = by;
+
+                c->swallowed_by = 0;
+                c->swallowing = 0;
+
+                grab_cancel(c);
+
+                if (state_of(c)->fullscreen)
+                        c->current_state ^= 1;
+
+                c->toplevel->base->surface->data = 0;
+
+                wlr_scene_node_destroy(&c->scene->node);
+                c->scene = 0;
+                c->scene_surface = 0;
+                c->border = 0;
+                c->glow = 0;
+                return;
+        }
+
+        if (term) {
+                c->swallowing = 0;
+                term->swallowed_by = 0;
+
+                wl_list_insert(&c->link, &term->link);
+                wl_list_insert(&c->focus_link, &term->focus_link);
+        }
 
         wl_list_remove(&c->link);
         wl_list_remove(&c->focus_link);
@@ -2341,6 +2548,32 @@ static void unmap_handler(struct wl_listener *listener, void *arg)
         c->scene_surface = 0;
         c->border = 0;
         c->glow = 0;
+
+        if (term) {
+                term->screen = s;
+                term->tags = c->tags;
+
+                if (s) {
+                        if (state_of(term)->fullscreen) {
+                                struct state *tnorm =
+                                        &term->state[term->current_state ^ 1];
+
+                                if (tnorm->floating)
+                                        tnorm->r = clamp_box(tnorm->r,
+                                                             &s->warea);
+                                wlr_scene_node_raise_to_top(&term->scene->node);
+                                resize(term, s->area);
+                        } else if (state_of(term)->floating) {
+                                struct wlr_box r =
+                                        state_of(c)->floating
+                                                ? state_of(c)->r
+                                                : clamp_box(state_of(term)->r,
+                                                            &s->warea);
+
+                                resize(term, r);
+                        }
+                }
+        }
 
         arrange(s);
         focus(current_client());
@@ -2385,7 +2618,7 @@ static void set_urgent(struct wlr_surface *surface)
                         : 0;
         struct client *c = t ? t->base->data : 0;
 
-        if (0 == c || c == current_client())
+        if (0 == c || c->swallowed_by || c == current_client())
                 return;
 
         c->urgent = 1;
@@ -2425,6 +2658,8 @@ static void new_toplevel_handler(struct wl_listener *unused, void *arg)
 
         c->toplevel = toplevel;
         toplevel->base->data = c;
+        wl_client_get_credentials(toplevel->base->client->client, &c->pid, 0,
+                                  0);
 
         LISTEN(&toplevel->base->surface->events.commit, &c->commit,
                commit_handler);
@@ -4158,13 +4393,17 @@ static void palette_repaint(void)
         struct client *c;
 
         wl_list_for_each(c, &clients, link) {
-                show_focus(c, c->toplevel->base->surface == focused);
+                struct client *sw;
 
-                if (c->glow) {
-                        float color[4];
+                for (sw = c; sw; sw = sw->swallowing) {
+                        show_focus(sw, sw->toplevel->base->surface == focused);
 
-                        glow_color(color);
-                        wlr_scene_shadow_set_color(c->glow, color);
+                        if (sw->glow) {
+                                float color[4];
+
+                                glow_color(color);
+                                wlr_scene_shadow_set_color(sw->glow, color);
+                        }
                 }
         }
 
