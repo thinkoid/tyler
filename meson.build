@@ -188,3 +188,12 @@ swallow_client = executable('swallow-client',
 
 test('swallow', files('tests/swallow-oracle.sh'),
      args : [tyler_exe, swallow_client], timeout : 60)
+
+# Exercise popup teardown before wl_surface destruction and under parent unmap.
+popup_client = executable('popup-client',
+        ['tests/popup-client.c', vp_client_h, vp_glue_c] + xdg_srcs,
+        dependencies : [wayland_client],
+        install : false)
+
+test('popup-lifetime', files('tests/popup-oracle.sh'),
+     args : [tyler_exe, popup_client], timeout : 60)

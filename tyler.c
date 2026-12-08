@@ -171,9 +171,11 @@ struct screen_memory {
 
 struct popup {
         struct wlr_xdg_popup *popup;
+        struct wlr_surface *surface;
 
         struct wl_listener commit;
         struct wl_listener destroy;
+        struct wl_listener tree_destroy;
 };
 
 /*
@@ -2686,14 +2688,33 @@ static void popup_commit_handler(struct wl_listener *listener, void *arg)
                 wlr_xdg_surface_schedule_configure(p->popup->base);
 }
 
+static void popup_tree_destroy_handler(struct wl_listener *listener, void *arg)
+{
+        struct popup *p = wl_container_of(listener, p, tree_destroy);
+
+        (void)arg;
+
+        p->surface->data = 0;
+        wl_list_remove(&p->tree_destroy.link);
+        wl_list_init(&p->tree_destroy.link);
+}
+
 static void popup_destroy_handler(struct wl_listener *listener, void *arg)
 {
         struct popup *p = wl_container_of(listener, p, destroy);
 
         (void)arg;
 
+        /*
+         * A client may destroy xdg_popup and xdg_surface before its
+         * wl_surface; clear surface->data before wlroots frees the
+         * scene tree on xdg_surface destroy.
+         */
+        p->surface->data = 0;
+
         wl_list_remove(&p->commit.link);
         wl_list_remove(&p->destroy.link);
+        wl_list_remove(&p->tree_destroy.link);
 
         free(p);
 }
@@ -2701,7 +2722,7 @@ static void popup_destroy_handler(struct wl_listener *listener, void *arg)
 static void new_popup_handler(struct wl_listener *unused, void *arg)
 {
         struct wlr_xdg_popup *popup = arg;
-        struct wlr_scene_tree *parent;
+        struct wlr_scene_tree *parent, *tree;
         struct popup *p;
 
         (void)unused;
@@ -2713,19 +2734,27 @@ static void new_popup_handler(struct wl_listener *unused, void *arg)
                 return;
         }
 
+        tree = wlr_scene_xdg_surface_create(parent, popup->base);
+        if (0 == tree) {
+                wlr_xdg_popup_destroy(popup);
+                return;
+        }
+
         p = calloc(1, sizeof *p);
         if (0 == p)
                 die("calloc failed");
 
         p->popup = popup;
+        p->surface = popup->base->surface;
 
         /* nested popups hook into this one the same way */
-        popup->base->surface->data =
-                wlr_scene_xdg_surface_create(parent, popup->base);
+        p->surface->data = tree;
 
         LISTEN(&popup->base->surface->events.commit, &p->commit,
                popup_commit_handler);
         LISTEN(&popup->events.destroy, &p->destroy, popup_destroy_handler);
+        LISTEN(&tree->node.events.destroy, &p->tree_destroy,
+               popup_tree_destroy_handler);
 }
 
 /**********************************************************************/
