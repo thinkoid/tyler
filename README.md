@@ -165,6 +165,10 @@ ordering is wrong, because the last output leaves no surviving screen to
 draw, so a one-output gate never bites. That blindness is how a segfault on
 every multi-monitor quit went unnoticed on single-display machines.
 
+`tests/backend-loss-oracle.sh` runs a two-output Tyler inside a headless
+Tyler and stops the parent. The nested compositor must report backend
+loss and exit cleanly while wlroots tears down its Wayland connection.
+
 `tests/lock-oracle.sh` gates pointer locking: `lockptr` maps a toplevel
 and locks on the pointer's first entry, `vptr` then moves the pointer,
 and the client must be told it is locked, must read every move as

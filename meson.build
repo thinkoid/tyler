@@ -153,6 +153,10 @@ foreach n : ['1', '2', '3']
              timeout : 60)
 endforeach
 
+# Disconnect a nested compositor while its event loop is dispatching.
+test('backend-loss', files('tests/backend-loss-oracle.sh'),
+     args : [tyler_exe], timeout : 60)
+
 # The lock holds only if the compositor answers the constraint, feeds
 # relative motion and keeps the cursor still; a build without the two
 # protocols never even sends 'locked'.

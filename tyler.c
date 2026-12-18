@@ -294,6 +294,7 @@ static struct screen *current_screen;
 
 static struct screen_memory screen_memories[8];
 
+static struct wl_listener backend_destroy_listener;
 static struct wl_listener new_output_listener;
 static struct wl_listener layout_change_listener;
 static struct wl_listener new_toplevel_listener;
@@ -4442,6 +4443,24 @@ static void palette_repaint(void)
 
 /**********************************************************************/
 
+/*
+ * Session loss can destroy the backend inside wl_display_run(), before
+ * fini(). In either order wlroots checks for listeners as soon as the
+ * destroy signal returns, so detach them here.
+ */
+static void backend_destroy_handler(struct wl_listener *listener, void *arg)
+{
+        (void)arg;
+
+        wl_list_remove(&new_input_listener.link);
+        wl_list_remove(&new_output_listener.link);
+        wl_list_remove(&listener->link);
+
+        backend = 0;
+        session = 0;
+        wl_display_terminate(display);
+}
+
 static int terminate_handler(int signo, void *unused)
 {
         (void)unused;
@@ -4732,6 +4751,8 @@ static void init(void)
 
         LISTEN(&output_layout->events.change, &layout_change_listener,
                layout_change_handler);
+        LISTEN(&backend->events.destroy, &backend_destroy_listener,
+               backend_destroy_handler);
         LISTEN(&backend->events.new_output, &new_output_listener,
                new_output_handler);
 
@@ -4805,6 +4826,8 @@ static void run(void)
         wlr_log(WLR_INFO, "running on %s", socket);
 
         wl_display_run(display);
+        if (0 == backend)
+                wlr_log(WLR_INFO, "backend destroyed, exiting");
 }
 
 static void fini(void)
@@ -4821,16 +4844,10 @@ static void fini(void)
 
         wl_display_destroy_clients(display);
 
-        /*
-         * wlroots asserts every listener is gone before the backend
-         * finishes; unhook ours first.
-         */
-        wl_list_remove(&new_output_listener.link);
         wl_list_remove(&layout_change_listener.link);
         wl_list_remove(&new_toplevel_listener.link);
         wl_list_remove(&new_decoration_listener.link);
         wl_list_remove(&new_popup_listener.link);
-        wl_list_remove(&new_input_listener.link);
         wl_list_remove(&new_vkbd_listener.link);
         wl_list_remove(&new_vptr_listener.link);
         wl_list_remove(&new_constraint_listener.link);
@@ -4877,7 +4894,8 @@ static void fini(void)
          * it. The comment above already made this argument; it simply
          * did not carry it as far as the font.
          */
-        wlr_backend_destroy(backend);
+        if (backend)
+                wlr_backend_destroy(backend);
         wlr_scene_node_destroy(&scene->tree.node);
         wlr_cursor_destroy(cursor);
         wlr_xcursor_manager_destroy(cursor_mgr);
